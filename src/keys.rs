@@ -9,10 +9,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, Modifie
 /// The character a US-layout key produces when Shift is held. Covers the
 /// number row and the punctuation keys; letters are handled by uppercasing.
 ///
-/// This is a layout assumption, and the only one available: without
-/// `REPORT_ALTERNATE_KEYS` the terminal sends the *base* key and never says
-/// what the layout would have produced. See `normalize_key` for why that flag
-/// is not requested.
+/// This is a layout assumption, used only as a fallback for terminals that
+/// ignore `REPORT_ALTERNATE_KEYS` and send the *base* key plus `SHIFT`.
 fn shifted_char(c: char) -> Option<char> {
     Some(match c {
         '1' => '!',
@@ -42,17 +40,13 @@ fn shifted_char(c: char) -> Option<char> {
 
 /// Normalize a key event so a Shift-held key produces the character it types.
 ///
-/// With the enhanced keyboard protocol, crossterm reports the *unshifted* key
-/// plus `KeyModifiers::SHIFT`: `Shift+a` arrives as `Char('a')` and `Shift+2`
-/// as `Char('2')`. `tui_input` inserts the char as-is, so without this an `@`
-/// lands in the field as a `2`.
+/// ccsm requests `KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS`, so the
+/// terminal resolves the character with the user's layout and crossterm clears
+/// `SHIFT`: `Shift+'` on a Spanish keyboard arrives as `Char('?')`.
 ///
-/// Requesting `KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS` would make the
-/// terminal resolve this per layout, which is strictly more correct, but it
-/// also clears `SHIFT` on every shifted keypress — and `handle_event` reads
-/// that modifier to drive the status bar's Shift hints, which would then go
-/// dark while Shift is still held. Fixing the text path only keeps that
-/// affordance intact.
+/// A terminal that ignores the flag sends the *unshifted* key plus `SHIFT`:
+/// `Shift+2` arrives as `Char('2')`. `tui_input` inserts the char as-is, so
+/// this function applies the US layout as a fallback.
 ///
 /// A key that already carries its shifted character (a terminal that resolved
 /// it) is left alone, so this never double-shifts.
@@ -67,6 +61,21 @@ pub(crate) fn normalize_key(mut key: crossterm::event::KeyEvent) -> crossterm::e
         }
     }
     key
+}
+
+/// The Shift state after a key event other than a press or release of Shift.
+///
+/// crossterm clears `SHIFT` when the terminal resolves a shifted character, so
+/// a character without `SHIFT` does not show that Shift is up. The previous
+/// state stays, except for a lowercase letter, which Shift cannot produce.
+fn shift_state_after(prev: bool, key: &crossterm::event::KeyEvent) -> bool {
+    if key.modifiers.contains(KeyModifiers::SHIFT) {
+        return true;
+    }
+    match key.code {
+        KeyCode::Char(c) => prev && !c.is_lowercase(),
+        _ => false,
+    }
 }
 
 impl App {
@@ -500,9 +509,9 @@ impl App {
                     self.needs_redraw = true;
                     return Ok(());
                 }
-                // For all other keys, track shift from modifiers field
+                // For all other keys, derive shift from the event
                 _ => {
-                    self.shift_active = key.modifiers.contains(KeyModifiers::SHIFT);
+                    self.shift_active = shift_state_after(prev_shift_active, &key);
                 }
             }
 
@@ -708,10 +717,10 @@ impl App {
                     self.preview_scroll = u16::MAX;
                     self.preview_auto_scroll = true;
                 }
-                (KeyCode::Char('J' | 'j'), KeyModifiers::SHIFT) | (KeyCode::Down, KeyModifiers::SHIFT) => {
+                (KeyCode::Char('J'), KeyModifiers::NONE) | (KeyCode::Char('J' | 'j'), KeyModifiers::SHIFT) | (KeyCode::Down, KeyModifiers::SHIFT) => {
                     self.preview_scroll = self.preview_scroll.saturating_add(3);
                 }
-                (KeyCode::Char('K' | 'k'), KeyModifiers::SHIFT) | (KeyCode::Up, KeyModifiers::SHIFT) => {
+                (KeyCode::Char('K'), KeyModifiers::NONE) | (KeyCode::Char('K' | 'k'), KeyModifiers::SHIFT) | (KeyCode::Up, KeyModifiers::SHIFT) => {
                     self.preview_auto_scroll = false;
                     self.preview_scroll = self.preview_scroll.saturating_sub(3);
                 }
@@ -1095,5 +1104,67 @@ mod tests {
         let key = normalize_key(shifted('2'));
         assert!(key.modifiers.contains(KeyModifiers::SHIFT));
         assert_eq!(key.kind, KeyEventKind::Press);
+    }
+
+    /// A shifted character that the terminal resolved: crossterm clears SHIFT.
+    fn resolved(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn a_resolved_question_mark_opens_help_on_each_tab() {
+        use crate::app::{App, AppMode};
+        use crate::config::Config;
+
+        let mut app = App::new(vec![], None, Config::default());
+        app.dispatch_normal_key(resolved('?'));
+        assert_eq!(app.mode, AppMode::Help);
+
+        let mut app = App::new(vec![], None, Config::default());
+        app.handle_config_tab_event(resolved('?'));
+        assert_eq!(app.mode, AppMode::Help);
+    }
+
+    #[test]
+    fn a_resolved_slash_opens_the_filter_and_not_help() {
+        use crate::app::{App, AppMode};
+
+        // Shift+7 on a Spanish keyboard.
+        let mut app = App::new(vec![], None, crate::config::Config::default());
+        app.dispatch_normal_key(resolved('/'));
+        assert!(app.filter_active);
+        assert_eq!(app.mode, AppMode::Normal);
+    }
+
+    #[test]
+    fn resolved_uppercase_j_and_k_scroll_the_preview() {
+        let mut app = crate::app::App::new(vec![], None, crate::config::Config::default());
+        app.preview_scroll = 10;
+        app.dispatch_normal_key(resolved('J'));
+        assert_eq!(app.preview_scroll, 13);
+        app.dispatch_normal_key(resolved('K'));
+        assert_eq!(app.preview_scroll, 10);
+    }
+
+    #[test]
+    fn a_resolved_char_is_not_remapped() {
+        for c in ['?', '/', '"', '&', 'J'] {
+            assert_eq!(normalize_key(resolved(c)).code, KeyCode::Char(c));
+        }
+    }
+
+    #[test]
+    fn shift_stays_active_after_a_resolved_char() {
+        assert!(shift_state_after(true, &resolved('J')));
+        assert!(shift_state_after(true, &resolved('?')));
+        assert!(shift_state_after(false, &shifted('j')));
+    }
+
+    #[test]
+    fn shift_is_inactive_after_a_key_that_shows_it_is_up() {
+        assert!(!shift_state_after(true, &resolved('j')));
+        assert!(!shift_state_after(false, &resolved('?')));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        assert!(!shift_state_after(true, &enter));
     }
 }
