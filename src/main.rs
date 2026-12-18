@@ -410,6 +410,45 @@ fn run_app(
     Ok(app.should_restart)
 }
 
+/// Text for `--help`. `--job-complete` is absent because only the stop hook uses it.
+const HELP: &str = "\
+Browse, resume, and manage Claude Code and Cursor Agent sessions
+
+Usage: ccsm [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]              Show only the sessions for this path
+
+Options:
+      --flat          Start in flat view
+      --live          Show only running tmux sessions (implies --flat)
+      --new           Skip the TUI; start a live Claude session here and attach
+      --spawn         From a live session, start a new Claude session and switch to it
+      --watch         Run the watcher daemon in the foreground (usually not needed)
+      --watch-status  Print the watcher health and a job summary, then exit
+      --usage         Print the 5-hour and 7-day usage, then exit
+  -h, --help          Print this help, then exit";
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--help" || a == "-h")
+}
+
+const FLAGS: &[&str] = &[
+    "--flat", "--live", "--new", "--spawn", "--watch", "--watch-status", "--usage", "--help", "-h",
+];
+
+/// Returns the first argument that is not a known flag or the single optional path.
+fn invalid_arg(args: &[String]) -> Option<&str> {
+    let mut path_seen = false;
+    args.iter().map(String::as_str).find(|arg| {
+        if arg.starts_with('-') {
+            !FLAGS.contains(arg)
+        } else {
+            std::mem::replace(&mut path_seen, true)
+        }
+    })
+}
+
 /// Entry point. Parses CLI arguments, loads sessions, sets up the terminal and runs the TUI.
 /// On `--new` starts the TUI and immediately launches a new live session (like pressing `n`).
 fn main() -> Result<()> {
@@ -436,6 +475,16 @@ fn main() -> Result<()> {
             let _ = schedule::completion::record_stop(job_id);
         }
         return Ok(());
+    }
+
+    if wants_help(&args) {
+        println!("{HELP}");
+        return Ok(());
+    }
+
+    if let Some(arg) = invalid_arg(&args) {
+        eprintln!("error: unexpected argument '{arg}'\n\nRun 'ccsm --help' to see the options.");
+        std::process::exit(2);
     }
 
     if watch_daemon {
@@ -544,7 +593,50 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cursor_new_session_argv, cursor_resume_argv, new_session_argv};
+    use super::{
+        cursor_new_session_argv, cursor_resume_argv, invalid_arg, new_session_argv, wants_help,
+        FLAGS, HELP,
+    };
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn help_is_requested_by_either_form_in_any_position() {
+        assert!(wants_help(&args(&["--help"])));
+        assert!(wants_help(&args(&["-h"])));
+        assert!(wants_help(&args(&["--watch", "--help"])));
+        assert!(!wants_help(&args(&[])));
+        assert!(!wants_help(&args(&["--flat", "help"])));
+    }
+
+    #[test]
+    fn help_lists_every_public_flag_and_hides_the_internal_one() {
+        for flag in FLAGS {
+            assert!(
+                HELP.split_whitespace().any(|word| word.trim_end_matches(',') == *flag),
+                "{flag} is missing from the help text"
+            );
+        }
+        assert!(!HELP.contains("--job-complete"));
+    }
+
+    #[test]
+    fn known_flags_and_one_path_are_valid() {
+        assert_eq!(invalid_arg(&args(&[])), None);
+        assert_eq!(invalid_arg(&args(FLAGS)), None);
+        assert_eq!(invalid_arg(&args(&["--flat", "/tmp/project"])), None);
+        assert_eq!(invalid_arg(&args(&["/tmp/project", "--live"])), None);
+    }
+
+    #[test]
+    fn unknown_flags_and_extra_paths_are_invalid() {
+        assert_eq!(invalid_arg(&args(&["--flt"])), Some("--flt"));
+        assert_eq!(invalid_arg(&args(&["--flat", "-x"])), Some("-x"));
+        assert_eq!(invalid_arg(&args(&["--flat=1"])), Some("--flat=1"));
+        assert_eq!(invalid_arg(&args(&["/tmp/a", "/tmp/b"])), Some("/tmp/b"));
+    }
 
     #[test]
     fn plain_new_session_only_names_itself() {

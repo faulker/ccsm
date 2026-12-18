@@ -18,7 +18,7 @@ cargo fmt --check              # Check formatting
 ./install.sh                   # Build release + symlink to ~/.local/bin/ccsm
 ```
 
-CLI flags: `--flat`, `--live`, `--new`, `--spawn`, `--watch`, `--watch-status`, `--usage`, `--job-complete <id>` (internal, run by the job stop hook), or a path argument to filter sessions.
+CLI flags: `--flat`, `--live`, `--new`, `--spawn`, `--watch`, `--watch-status`, `--usage`, `--help`/`-h`, `--job-complete <id>` (internal, run by the job stop hook), or a path argument to filter sessions.
 
 ## Architecture
 

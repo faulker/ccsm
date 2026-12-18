@@ -16,6 +16,9 @@ ccsm --spawn                  # from inside a live session: new Claude session a
 ccsm --watch                  # watcher daemon in the foreground (usually not needed)
 ccsm --watch-status           # watcher health and job summary
 ccsm --usage                  # print 5-hour and 7-day usage and exit
+ccsm --help                   # print all options and exit (also -h)
 ```
 
 `--new` and `--spawn` are Claude-only. After Claude exits, `--new` relaunches ccsm.
+
+An unknown flag or a second path prints an error and exits with code 2.
