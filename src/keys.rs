@@ -461,6 +461,44 @@ impl App {
         }
     }
 
+    /// True while typed characters go into a text field.
+    fn text_field_focused(&self) -> bool {
+        match self.mode {
+            AppMode::Renaming => true,
+            AppMode::NamingSession => {
+                self.naming_focus == NamingFocus::Name && self.naming_mode.needs_name()
+            }
+            AppMode::DirPicker => self.dir_browser.as_ref().is_some_and(|b| b.input_active),
+            AppMode::JobForm => self.job_form_editing,
+            AppMode::Normal => {
+                self.filter_active || (self.main_tab == MainTab::Config && self.config_editing)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether to process a key event, based on its kind.
+    ///
+    /// Terminals with the enhanced keyboard protocol (Alacritty, Kitty) report
+    /// a held key as `Repeat` events. Only movement and text input accept
+    /// them, so a held key cannot toggle a setting or confirm a popup.
+    fn accepts_key_kind(&self, key: &crossterm::event::KeyEvent) -> bool {
+        match key.kind {
+            KeyEventKind::Press => true,
+            KeyEventKind::Release => false,
+            KeyEventKind::Repeat => match key.code {
+                KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => true,
+                KeyCode::Char('j' | 'k' | 'J' | 'K') => true,
+                KeyCode::Char(_)
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::Left
+                | KeyCode::Right => self.text_field_focused(),
+                _ => false,
+            },
+        }
+    }
+
     /// Read one terminal event and dispatch it based on the current `AppMode`.
     ///
     /// Tracks Shift state, delegates to modal handlers when a popup is open, and
@@ -506,8 +544,7 @@ impl App {
                 }
             }
 
-            // Only process actions on key press, not release/repeat
-            if key.kind != KeyEventKind::Press {
+            if !self.accepts_key_kind(&key) {
                 return Ok(());
             }
 
@@ -1095,5 +1132,106 @@ mod tests {
         let key = normalize_key(shifted('2'));
         assert!(key.modifiers.contains(KeyModifiers::SHIFT));
         assert_eq!(key.kind, KeyEventKind::Press);
+    }
+
+    fn accepts(app: &crate::app::App, code: KeyCode, kind: KeyEventKind) -> bool {
+        app.accepts_key_kind(&KeyEvent::new_with_kind(code, KeyModifiers::NONE, kind))
+    }
+
+    fn test_app() -> crate::app::App {
+        crate::app::App::new(vec![], None, crate::config::Config::default())
+    }
+
+    #[test]
+    fn held_movement_keys_repeat() {
+        let app = test_app();
+        for code in [
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+        ] {
+            assert!(accepts(&app, code, KeyEventKind::Press));
+            assert!(accepts(&app, code, KeyEventKind::Repeat), "{code:?}");
+            assert!(!accepts(&app, code, KeyEventKind::Release), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn held_action_keys_do_not_repeat() {
+        use crate::app::AppMode;
+
+        let mut app = test_app();
+        for mode in [AppMode::Normal, AppMode::StopSessionConfirm, AppMode::JobConfirm] {
+            app.mode = mode;
+            for code in [
+                KeyCode::Enter,
+                KeyCode::Esc,
+                KeyCode::Tab,
+                KeyCode::Right,
+                KeyCode::Char('x'),
+                KeyCode::Char('y'),
+                KeyCode::Char(' '),
+            ] {
+                assert!(accepts(&app, code, KeyEventKind::Press));
+                assert!(!accepts(&app, code, KeyEventKind::Repeat), "{code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn held_keys_repeat_in_text_fields_but_do_not_submit() {
+        use crate::app::{AppMode, DirBrowser, MainTab, NamingFocus};
+
+        let mut filter = test_app();
+        filter.filter_active = true;
+        let mut rename = test_app();
+        rename.mode = AppMode::Renaming;
+        let mut job_form = test_app();
+        job_form.mode = AppMode::JobForm;
+        job_form.job_form_editing = true;
+        let mut config = test_app();
+        config.main_tab = MainTab::Config;
+        config.config_editing = true;
+
+        let mut naming = test_app();
+        naming.mode = AppMode::NamingSession;
+        naming.naming_focus = NamingFocus::Name;
+        let dir = tempfile::tempdir().unwrap();
+        let mut picker = test_app();
+        picker.mode = AppMode::DirPicker;
+        picker.dir_browser = Some(DirBrowser::new(dir.path().to_path_buf()));
+        picker.dir_picker_activate_input();
+
+        for app in [filter, rename, job_form, config, naming, picker] {
+            for code in [
+                KeyCode::Char('x'),
+                KeyCode::Backspace,
+                KeyCode::Delete,
+                KeyCode::Left,
+                KeyCode::Right,
+            ] {
+                assert!(accepts(&app, code, KeyEventKind::Repeat), "{code:?}");
+            }
+            for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Tab] {
+                assert!(!accepts(&app, code, KeyEventKind::Repeat), "{code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn held_keys_do_not_cycle_the_naming_switchers() {
+        use crate::app::{AppMode, NamingFocus};
+
+        let mut app = test_app();
+        app.mode = AppMode::NamingSession;
+        for focus in [NamingFocus::Agent, NamingFocus::Type] {
+            app.naming_focus = focus;
+            for code in [KeyCode::Left, KeyCode::Right, KeyCode::Char('x')] {
+                assert!(!accepts(&app, code, KeyEventKind::Repeat), "{code:?}");
+            }
+        }
     }
 }
