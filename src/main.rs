@@ -32,6 +32,7 @@ fn setup_terminal() -> Result<Terminal<CrosstermBackend<io::Stdout>>> {
     let _ = io::stdout().execute(PushKeyboardEnhancementFlags(
         KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
             | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+            | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
             | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
     ));
     let backend = CrosstermBackend::new(io::stdout());
